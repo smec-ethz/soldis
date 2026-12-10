@@ -1,47 +1,47 @@
-"""Active-set outer solver wrapping an inner nonlinear solver."""
-
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Concatenate, Generic, NamedTuple, ParamSpec, Protocol, TypeVar
+from typing import Any, Concatenate, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
 from jax import Array
 from jax._src.tree_util import register_pytree_node_class
 
-P = ParamSpec("P")
-Y = TypeVar("Y", bound=Array)
-Y_co = TypeVar("Y_co", bound=Array, covariant=True)
+__all__ = [
+    "ActiveSetOptions",
+    "ActiveSetSolver",
+    "ActiveSetState",
+    "InnerSolver",
+]
 
 
-class _InnerResult(Protocol[Y_co]):
+class _InnerResult[Y: Array](Protocol):
     @property
-    def value(self) -> Y_co: ...
+    def value(self) -> Y: ...
+
+    @property
+    def residual(self) -> Array: ...
 
 
-class InnerSolver(Protocol[Y]):
-    """Minimal interface required of an inner nonlinear solver.
-
-    Both ``fn`` and ``root`` must accept ``(y, active_set, *args, **kwargs)``.
-    """
-
+class InnerSolver[Y: Array](Protocol):
     fn: Callable[..., Array]
 
-    def root(self, y0: Y, active_set: Array, *args: Any, **kwargs: Any) -> _InnerResult[Y]: ...
+    def root(
+        self, y0: Y, active_set: Array, *args: Any, **kwargs: Any
+    ) -> _InnerResult[Y]: ...
 
 
-class ActiveSetState(NamedTuple, Generic[Y]):
-    """Outer active-set iteration state and diagnostics."""
-
+class ActiveSetState[Y: Array](NamedTuple):
     value: Y
     active_set: Array  # bool
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
-    residual: Array
+    residual_norm: Array
     iteration: Array  # int
-    added: Array  # int
-    removed: Array  # int
+    added: Array | None  # int
+    removed: Array | None  # int
     converged: Array  # bool
 
 
@@ -53,11 +53,19 @@ class ActiveSetOptions:
 
 
 @register_pytree_node_class
-class ActiveSetSolver(Generic[Y, P]):
-    """Alternate inner nonlinear solves with active-set mask updates.
+class ActiveSetSolver[Y: Array, **P]:
+    """Outer active-set solver wrapping an inner nonlinear solver.
 
-    Expects ``inner.fn``, ``inner.root``, and ``update_fn`` to take
-    ``(y, active_set, *args, **kwargs)``.
+    Use ``solve`` to find ``(y, A)`` satisfying ``f(y, A) = 0`` for a boolean
+    active-set mask ``A``.
+
+    Each ``step``:
+        1. Solves ``f(y, A) = 0`` for the current mask with ``inner.root``.
+        2. Updates ``A`` with ``update_fn``.
+        3. Sets ``converged`` if ``A`` is unchanged, the residual norm is
+           below ``tol``, and ``y`` is finite.
+
+    ``terminate`` stops on ``converged``, ``maxiter``, or non-finite values.
     """
 
     inner: InnerSolver[Y]
@@ -104,15 +112,16 @@ class ActiveSetSolver(Generic[Y, P]):
         active_set = jnp.asarray(active_set0, dtype=bool)
         initial_residual = self.inner.fn(y0, active_set, *args, **kwargs)
         zero = jnp.asarray(0)
+        count = zero if self.options.verbose else None
         return ActiveSetState(
             value=y0,
             active_set=active_set,
             args=args,
             kwargs=kwargs,
-            residual=initial_residual,
+            residual_norm=self.norm_fn(initial_residual),
             iteration=zero,
-            added=zero,
-            removed=zero,
+            added=count,
+            removed=count,
             converged=jnp.asarray(False),
         )
 
@@ -126,22 +135,21 @@ class ActiveSetSolver(Generic[Y, P]):
             self.update_fn(new_value, previous_set, *state.args, **state.kwargs),
             dtype=bool,
         )
-        new_residual = self.inner.fn(new_value, new_set, *state.args, **state.kwargs)
 
-        added = jnp.sum(new_set & ~previous_set)
-        removed = jnp.sum(previous_set & ~new_set)
-        unchanged = jnp.array_equal(new_set, previous_set)
-        residual_norm = self.norm_fn(new_residual)
+        verbose = self.options.verbose
+        added = jnp.sum(new_set & ~previous_set) if verbose else None
+        removed = jnp.sum(previous_set & ~new_set) if verbose else None
+
+        residual_norm = self.norm_fn(inner_state.residual)
         new_converged = (
-            unchanged
+            jnp.array_equal(new_set, previous_set)
             & (residual_norm < self.options.tol)
-            & jnp.isfinite(residual_norm)
             & jnp.all(jnp.isfinite(new_value))
         )
         return state._replace(
             value=new_value,
             active_set=new_set,
-            residual=new_residual,
+            residual_norm=residual_norm,
             iteration=state.iteration + 1,
             added=added,
             removed=removed,
@@ -149,7 +157,6 @@ class ActiveSetSolver(Generic[Y, P]):
         )
 
     def terminate(self, state: ActiveSetState[Y]) -> Array:
-        residual_norm = self.norm_fn(state.residual)
         if self.options.verbose:
             jax.debug.print(
                 "Active set {}/{}; active={}; +{}/-{}; residual={}",
@@ -158,10 +165,10 @@ class ActiveSetSolver(Generic[Y, P]):
                 jnp.sum(state.active_set),
                 state.added,
                 state.removed,
-                residual_norm,
+                state.residual_norm,
             )
         non_finite = (state.iteration > 0) & (
-            ~jnp.isfinite(residual_norm) | ~jnp.all(jnp.isfinite(state.value))
+            ~jnp.isfinite(state.residual_norm) | ~jnp.all(jnp.isfinite(state.value))
         )
         return state.converged | (state.iteration >= self.options.maxiter) | non_finite
 
@@ -172,7 +179,6 @@ class ActiveSetSolver(Generic[Y, P]):
         *args: P.args,
         **kwargs: P.kwargs,
     ) -> ActiveSetState[Y]:
-        """Run active-set iteration inside jax.lax.while_loop."""
         state = self.init(y0, active_set0, *args, **kwargs)
 
         def cond_fn(state: ActiveSetState[Y]) -> Array:

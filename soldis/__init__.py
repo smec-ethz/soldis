@@ -1,7 +1,7 @@
-from soldis import active_set, linear, newton
+from soldis import constrained, linear, newton
 
 __all__ = [
-    "active_set",
+    "constrained",
     "linear",
     "newton",
 ]
