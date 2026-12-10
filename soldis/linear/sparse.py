@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from jax import Array
 from jax.experimental.sparse.linalg import spsolve
 
@@ -12,17 +10,14 @@ from soldis.linear._core import (
     Preconditioner,
 )
 
-if TYPE_CHECKING:
-    from tatva.sparse import ColoredMatrix
-
 _TATVA_IMPORT_ERROR: ModuleNotFoundError | None = None
 try:
-    from tatva.sparse import ColoredMatrix
+    from tatva.sparse import ColoredMatrix  # ty: ignore[import-not-found]
 except ModuleNotFoundError as exc:
     _TATVA_IMPORT_ERROR = exc
 
 
-class SparseTatva(LinearSolver[ColoredMatrix]):
+class SparseTatva(LinearSolver["ColoredMatrix"]):
     variant = LinearSolverVariant.DIRECT
 
     def __init__(self) -> None:
