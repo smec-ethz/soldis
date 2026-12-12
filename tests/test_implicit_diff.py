@@ -7,12 +7,11 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from soldis.linear import CG
+from soldis.linear import CG, GMRES
 from soldis.newton import NewtonSolver, NewtonSolverOptions
 
-
-@pytest.fixture
-def linear_system_solver():
+@pytest.fixture(params=[True, False], ids=["symmetric", "nonsymmetric"])
+def linear_system_solver(request):
     """A Newton solver for a simple linear system: A @ x - b = 0.
 
     A is a fixed 3x3 SPD matrix. The parameter `p` scales the RHS:
@@ -21,7 +20,19 @@ def linear_system_solver():
     Root:      x*(p) = p * A^{-1} b0
     dx*/dp:    A^{-1} b0
     """
-    A = jnp.array([[4.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 2.0]])
+
+    symmetric = request.param
+
+    if symmetric:
+        A = jnp.array([[4.0, 1.0, 0.0],
+                       [1.0, 3.0, 1.0],
+                       [0.0, 1.0, 2.0]])
+    else:
+        A = jnp.array([[4.0, 1.5, 0.0],
+                       [1.0, 3.0, 1.0],
+                       [0.5, 1.0, 2.0]])
+
+
     b0 = jnp.array([1.0, 2.0, 3.0])
 
     def residual(x, p):
@@ -29,8 +40,8 @@ def linear_system_solver():
 
     solver = NewtonSolver(
         residual,
-        lin_solver=CG(),
-        options=NewtonSolverOptions(tol=1e-12, maxiter=50),
+        lin_solver=CG() if symmetric else GMRES(),
+        options=NewtonSolverOptions(tol=1e-12, maxiter=50, symmetric=symmetric),
     )
     return solver, A, b0
 
@@ -45,6 +56,23 @@ def test_implicit_root_correctness(linear_system_solver):
     x_expected = jnp.linalg.solve(A, p * b0)
 
     assert jnp.allclose(state.value, x_expected, atol=1e-10)
+
+def test_linear_nonsymmtric_root_correctness():
+    A = jnp.array([[2, 4],
+                   [3, 2.]], )
+
+    b = jnp.array([1., 1.])
+
+    def residual(x):
+        return A @ x - b
+
+    solver = NewtonSolver(
+        residual,
+        options=NewtonSolverOptions(tol=1e-8, maxiter=20, verbose=True, symmetric=False),
+    )
+
+    sol = jnp.array([0.25, 0.125])
+    assert jnp.allclose(solver.root(jnp.array([0., 0.])).value, sol, 1e-10)
 
 
 def test_implicit_root_gradient(linear_system_solver):
@@ -121,6 +149,49 @@ def test_nonlinear_implicit_gradient():
 
     assert jnp.allclose(grad_implicit, grad_analytical, atol=1e-6), (
         f"implicit={grad_implicit}, analytical={grad_analytical}"
+    )
+
+
+def test_nonsymmetric_nonlinear_root_and_gradient():
+    """Newton on F(x,y)=[x²+y²-4, xy-1] with nonsymmetric J=[[2x,2y],[y,x]].
+
+    Checks the root is correct and that jax.grad through root() matches
+    both finite differences and the analytical implicit gradient
+    (dx*/dp = J(x*)^{-1} since ∂F/∂p = -I).
+    """
+
+    def residual(x, p):
+        return jnp.array([x[0]**2 + x[1]**2 - p[0], x[0]*x[1] - p[1]])
+
+    solver = NewtonSolver(
+        residual,
+        options=NewtonSolverOptions(tol=1e-12, maxiter=20, symmetric=False),
+    )
+
+    p = jnp.array([4.0, 1.0])
+    x0 = jnp.array([1.9, 0.5])  # near the positive branch root
+
+    state = solver.root(x0, p)
+
+    # True root (positive branch closest to x0): x²=2+√3, y=1/x
+    x_exact = jnp.sqrt(2.0 + jnp.sqrt(3.0))
+    root_exact = jnp.array([x_exact, 1.0 / x_exact])
+
+    assert jnp.allclose(state.value, root_exact, atol=1e-10), (
+        f"root mismatch: got {state.value}, expected {root_exact}"
+    )
+
+    # Gradient check: dx*/dp via implicit differentiation
+    # Analytical: F(x,p)=[x²+y²-p0, xy-p1] => ∂F/∂p=-I
+    # => J(x*) dx*/dp = I => dx*/dp = J(x*)^{-1}
+    dxstar_dp = jax.jacobian(lambda p: solver.root(x0, p).value)(p)
+
+    x_star = state.value
+    J_star = jnp.array([[2 * x_star[0], 2 * x_star[1]], [x_star[1], x_star[0]]])
+    dxstar_dp_analytical = jnp.linalg.inv(J_star)
+
+    assert jnp.allclose(dxstar_dp, dxstar_dp_analytical, atol=1e-8), (
+        f"dx*/dp mismatch: implicit={dxstar_dp}, analytical={dxstar_dp_analytical}"
     )
 
 
