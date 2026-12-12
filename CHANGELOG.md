@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/smec-ethz/soldis/compare/0.1.0...0.2.0) (2026-12-12)
+
+
+### Features
+
+* **active_set:** add ActiveSetSolver wrapping inner nonlinear solvers ([1a122a0](https://github.com/smec-ethz/soldis/commit/1a122a029383d221223544a6cc3caa72f4f7fdcf))
+
 ## [0.1.0](https://github.com/smec-ethz/soldis/compare/0.0.1...0.1.0) (2026-12-10)
 
 
