@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/smec-ethz/soldis/compare/0.1.0...0.2.0) (2026-12-17)
+
+
+### Features
+
+* **active_set:** add ActiveSetSolver wrapping inner nonlinear solvers ([1a122a0](https://github.com/smec-ethz/soldis/commit/1a122a029383d221223544a6cc3caa72f4f7fdcf))
+* **newton:** Allow nonsymmetric jacobians in newton solver tangent solve ([#4](https://github.com/smec-ethz/soldis/issues/4)) ([4a5bef1](https://github.com/smec-ethz/soldis/commit/4a5bef16a834899d27598fb346f76e45963e9190))
+
 ## [0.1.0](https://github.com/smec-ethz/soldis/compare/0.0.1...0.1.0) (2026-12-10)
 
 
