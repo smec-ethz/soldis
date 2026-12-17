@@ -17,7 +17,7 @@ from soldis.linear._core import (
     LinearSolverResult,
     LinearSolverVariant,
 )
-from soldis.typing import Fn, Jacobian, JacobianFunc, JacobianT, Y
+from soldis.typing import Fn, Jacobian, JacobianFunc, JacobianT, Mv, Y
 
 
 class SolverState(NamedTuple):
@@ -34,7 +34,7 @@ class SolverOptions:
     maxiter: int = 50
     tol: float = 1e-10
     verbose: bool = False
-    symmetric: bool = True # Whether the jacobian should be assumed to be symmetric
+    symmetric: bool = True  # Whether the jacobian should be assumed to be symmetric
 
 
 def _default_jvp_factory[**P](
@@ -52,8 +52,14 @@ def _default_jvp_factory[**P](
     return jvp
 
 
-def _tangent_linear_solve(matvec: Callable[[Y], Array], b: Array,
-                          symmetric: bool = True, solve: LinearSolver[Mv] | Callable[[Callable[[Y], Array], Array], Array] = None) -> Y:
+def _tangent_linear_solve(
+    matvec: Callable[[Y], Array],
+    b: Array,
+    symmetric: bool = True,
+    solve: LinearSolver[Mv]
+    | Callable[[Callable[[Y], Array], Array], Array]
+    | None = None,
+) -> Y:
     """Solve the tangent linear system for implicit differentiation of a root.
 
     Called by ``jax.lax.custom_root`` during differentiation.  When the forward
@@ -96,14 +102,15 @@ def _tangent_linear_solve(matvec: Callable[[Y], Array], b: Array,
                 return gmres(mv, b)[0]
     else:
         if isinstance(solve, LinearSolver):
+
             def _solve(mv, b):
                 return solve(mv, b)[0]
         else:
             _solve = solve
 
     return jax.lax.custom_linear_solve(
-            matvec, b, solve=_solve, transpose_solve=_solve, symmetric=symmetric
-        )
+        matvec, b, solve=_solve, transpose_solve=_solve, symmetric=symmetric
+    )
 
 
 class _Solver[SolverOptionsT: SolverOptions, JacobianT: Jacobian, **P](ABC):
@@ -120,6 +127,11 @@ class _Solver[SolverOptionsT: SolverOptions, JacobianT: Jacobian, **P](ABC):
 
     options: SolverOptionsT
     """Solver options. Subclasses may define custom options by extending SolverOptions."""
+
+    tangent_linear_solver: (
+        LinearSolver[Mv] | Callable[[Callable[[Y], Array], Array], Array] | None
+    )
+    """Solver used for the tangent linear system during implicit differentiation."""
 
     def __init_subclass__(cls) -> None:
         """Automatically register subclasses as pytree node classes."""
@@ -139,7 +151,9 @@ class _Solver[SolverOptionsT: SolverOptions, JacobianT: Jacobian, **P](ABC):
         fn: Fn[Array, P],
         lin_solver: LinearSolver[JacobianT] | None = None,
         jac: JacobianFunc[Array, P, JacobianT] | None = None,
-        tangent_lin_solver: LinearSolver[Mv] | None = None,
+        tangent_lin_solver: LinearSolver[Mv]
+        | Callable[[Callable[[Y], Array], Array], Array]
+        | None = None,
         *,
         options: SolverOptionsT | None = None,
         **kwargs,
@@ -152,7 +166,15 @@ class _Solver[SolverOptionsT: SolverOptions, JacobianT: Jacobian, **P](ABC):
             _lin_solver = lin_solver
         self.linear_solver = _lin_solver  # ty: ignore[invalid-assignment]
 
-        self.tangent_lin_solver = tangent_lin_solver
+        if tangent_lin_solver is None:
+            if self.linear_solver.variant == LinearSolverVariant.MATRIX_FREE:
+                self.tangent_linear_solver = self.linear_solver  # ty: ignore[invalid-assignment]
+            else:
+                self.tangent_linear_solver = (
+                    None  # We trust the default from _tangent_linear_solve
+                )
+        else:
+            self.tangent_linear_solver = tangent_lin_solver
 
         if jac is not None:
             self.jac = jac
@@ -249,7 +271,9 @@ class _Solver[SolverOptionsT: SolverOptions, JacobianT: Jacobian, **P](ABC):
                 ``dx`` satisfying ``(df/dx)|_{x*} @ dx = y``, which gives the
                 implicit gradient ``dx*/dp = -(df/dx)^{-1} df/dp``.
             """
-            return _tangent_linear_solve(g, y, symmetric=self.options.symmetric, solve=self.tangent_lin_solver)
+            return _tangent_linear_solve(
+                g, y, symmetric=self.options.symmetric, solve=self.tangent_linear_solver
+            )
 
         value, (residual, iteration, converged) = jax.lax.custom_root(
             f, y0, solve, tangent_solve, has_aux=True

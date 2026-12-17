@@ -10,6 +10,7 @@ jax.config.update("jax_enable_x64", True)
 from soldis.linear import CG, GMRES
 from soldis.newton import NewtonSolver, NewtonSolverOptions
 
+
 @pytest.fixture(params=[True, False], ids=["symmetric", "nonsymmetric"])
 def linear_system_solver(request):
     """A Newton solver for a simple linear system: A @ x - b = 0.
@@ -24,14 +25,17 @@ def linear_system_solver(request):
     symmetric = request.param
 
     if symmetric:
+        # fmt: off
         A = jnp.array([[4.0, 1.0, 0.0],
                        [1.0, 3.0, 1.0],
                        [0.0, 1.0, 2.0]])
+        # fmt: on
     else:
+        # fmt: off
         A = jnp.array([[4.0, 1.5, 0.0],
                        [1.0, 3.0, 1.0],
                        [0.5, 1.0, 2.0]])
-
+        # fmt: on
 
     b0 = jnp.array([1.0, 2.0, 3.0])
 
@@ -57,22 +61,26 @@ def test_implicit_root_correctness(linear_system_solver):
 
     assert jnp.allclose(state.value, x_expected, atol=1e-10)
 
-def test_linear_nonsymmtric_root_correctness():
-    A = jnp.array([[2, 4],
-                   [3, 2.]], )
 
-    b = jnp.array([1., 1.])
+def test_linear_nonsymmtric_root_correctness():
+    A = jnp.array(
+        [[2, 4], [3, 2.0]],
+    )
+
+    b = jnp.array([1.0, 1.0])
 
     def residual(x):
         return A @ x - b
 
     solver = NewtonSolver(
         residual,
-        options=NewtonSolverOptions(tol=1e-8, maxiter=20, verbose=True, symmetric=False),
+        options=NewtonSolverOptions(
+            tol=1e-8, maxiter=20, verbose=True, symmetric=False
+        ),
     )
 
     sol = jnp.array([0.25, 0.125])
-    assert jnp.allclose(solver.root(jnp.array([0., 0.])).value, sol, 1e-10)
+    assert jnp.allclose(solver.root(jnp.array([0.0, 0.0])).value, sol, 1e-10)
 
 
 def test_implicit_root_gradient(linear_system_solver):
@@ -161,7 +169,7 @@ def test_nonsymmetric_nonlinear_root_and_gradient():
     """
 
     def residual(x, p):
-        return jnp.array([x[0]**2 + x[1]**2 - p[0], x[0]*x[1] - p[1]])
+        return jnp.array([x[0] ** 2 + x[1] ** 2 - p[0], x[0] * x[1] - p[1]])
 
     solver = NewtonSolver(
         residual,
